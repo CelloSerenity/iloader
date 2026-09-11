@@ -106,12 +106,49 @@ async fn generate_lockdown_plist(
 }
 
 async fn generate_rppairing_plist(
+    app: &AppHandle,
+    udid: &str,
     provider: &dyn IdeviceProvider,
 ) -> Result<(plist::Value, Vec<u8>), IdeviceError> {
-    let bytes = generate_rppairing(provider, "iloader").await?.to_bytes();
+    let hostname =
+        host_label(app, udid).map_err(|e| IdeviceError::InternalError(e.to_string()))?;
+    let bytes = generate_rppairing(provider, &hostname).await?.to_bytes();
     let plist = plist::Value::from_reader_xml(std::io::Cursor::new(&bytes))
         .map_err(|e| IdeviceError::InternalError(format!("Invalid RPPairing plist: {}", e)))?;
     Ok((plist, bytes))
+}
+
+fn new_host_label() -> String {
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    format!("iloader-{}", &id[..6])
+}
+
+fn host_label_key(udid: &str) -> String {
+    format!("rppairing_host_label_{udid}")
+}
+
+fn host_label(app: &AppHandle, udid: &str) -> Result<String, AppError> {
+    let key = host_label_key(udid);
+    with_pairing_storage(app, |storage| {
+        if let Some(value) = storage.retrieve_data(&key).map_err(|e| {
+            AppError::Storage("Failed to get pairing hostname from storage".into(), e.to_string())
+        })? {
+            return String::from_utf8(value).map_err(|e| {
+                AppError::Storage("Stored pairing hostname is invalid".into(), e.to_string())
+            });
+        }
+
+        let hostname = new_host_label();
+        storage
+            .store_data(&key, hostname.as_bytes())
+            .map_err(|e| {
+                AppError::Storage(
+                    "Failed to store pairing hostname".into(),
+                    e.to_string(),
+                )
+            })?;
+        Ok(hostname)
+    })
 }
 
 async fn generate_rppairing(
@@ -350,7 +387,7 @@ pub async fn pairing_file(
                     _ = cancel.cancelled() => {
                         return Err(AppError::Canceled("Pairing".into()));
                     }
-                    res = generate_rppairing_plist(&provider) => {
+                    res = generate_rppairing_plist(app, &device.udid, &provider) => {
                         res.map_err(|e| AppError::RemotePairing(e.to_string()))?
                     }
                 };
@@ -373,7 +410,7 @@ pub async fn pairing_file(
             _ = cancel.cancelled() => {
                 return Err(AppError::Canceled("Pairing".into()));
             }
-            res = generate_rppairing_plist(&provider) => {
+            res = generate_rppairing_plist(app, &device.udid, &provider) => {
                 res.map_err(|e| AppError::RemotePairing(e.to_string()))?
             }
         };
@@ -413,11 +450,21 @@ pub async fn delete_stored_rppairing(
     };
 
     let cache_key = format!("rppairing_file_{}", device.info.udid);
+    let host_label_key = host_label_key(&device.info.udid);
 
     with_pairing_storage(&app, |storage| {
         storage.delete(&cache_key).map_err(|e| {
             AppError::Storage("Failed to delete stored RPPairing".into(), e.to_string())
-        })
+        })?;
+        let hostname = new_host_label();
+        storage
+            .store_data(&host_label_key, hostname.as_bytes())
+            .map_err(|e| {
+                AppError::Storage(
+                    "Failed to rotate pairing hostname".into(),
+                    e.to_string(),
+                )
+            })
     })?;
 
     Ok(())
