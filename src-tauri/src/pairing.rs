@@ -125,9 +125,13 @@ fn new_host_label() -> String {
     format!("iloader-{}", &id[..6])
 }
 
+fn host_label_key(udid: &str) -> String {
+    format!("rppairing_host_label_{udid}")
+}
+
 fn host_label(app: &AppHandle, udid: &str) -> Result<String, AppError> {
+    let key = host_label_key(udid);
     with_pairing_storage(app, |storage| {
-        let key = format!("host_label_{udid}");
         if let Some(value) = storage.retrieve_data(&key).map_err(|e| {
             AppError::Storage(
                 "Failed to get pairing hostname from storage".into(),
@@ -424,7 +428,7 @@ pub async fn delete_stored_rppairing(
     };
 
     let cache_key = format!("rppairing1.1_file_{}", device.info.udid);
-    let host_label_key = format!("host_label_{}", device.info.udid);
+    let host_label_key = host_label_key(&device.info.udid);
 
     with_pairing_storage(&app, |storage| {
         storage.delete(&cache_key).map_err(|e| {
